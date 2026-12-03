@@ -1303,7 +1303,23 @@ import CZitiPrivate
             ziti_endpoint_state_change(ztx, woken, unlocked)
         }
     }
-    
+
+    /// Authenticate now, if this identity is waiting to retry authentication.
+    ///
+    /// After a failed authentication attempt, the SDK waits before the next one, and the wait grows with each failure.
+    /// This ends the wait and starts the next attempt now. It is meant for an app that knows the cause of the failures
+    /// may have cleared, e.g. connectivity was restored.
+    ///
+    /// It has no effect when the identity is disabled, authenticated, already authenticating, or waiting for user input
+    /// (an MFA code or an external login). It sends nothing to the controller other than the authentication itself.
+    ///
+    /// This method should only be called from the same thread as the run loop (e.g., as part of a `perform(_:)` operation).
+    public func authenticateNow() {
+        if let ztx = self.ztx {
+            ziti_authenticate_now(ztx)
+        }
+    }
+
     /// Check if this instance of Ziti is enabled.  This method should only be called from the same thread as the run loop (e.g., as part of a `perform(_:)` operation), and
     /// not before `InitCallback` is triggered.
     ///
