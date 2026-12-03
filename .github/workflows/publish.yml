@@ -9,7 +9,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
     - name: Checkout Project
-      uses: actions/checkout@v4
+      uses: actions/checkout@v7
 
     - name: Get Release
       id: get_release
@@ -56,7 +56,7 @@ jobs:
         mv Package.swift.next Package.swift
 
     - name: Install Go
-      uses: actions/setup-go@v5
+      uses: actions/setup-go@v7
       with:
         go-version: '1.23.x'
 
@@ -86,7 +86,7 @@ jobs:
     concurrency: ci-${{ github.ref }}
     steps:
     - name: Checkout Project
-      uses: actions/checkout@v4
+      uses: actions/checkout@v7
       with:
         fetch-depth: 0
 
