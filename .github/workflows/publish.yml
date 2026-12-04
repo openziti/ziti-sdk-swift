@@ -7,6 +7,9 @@ jobs:
 
   publish-xcframework:
     runs-on: ubuntu-latest
+    outputs:
+      tag_name: ${{ steps.get_release.outputs.tag_name }}
+      gh_pages_branch: ${{ steps.get_release.outputs.gh_pages_branch }}
     steps:
     - name: Checkout Project
       uses: actions/checkout@v7
@@ -107,8 +110,9 @@ jobs:
         fetch-depth: 0
 
     - name: Download Docs
-      run: gh release download -p ziti-sdk-swift-docs.tgz
+      run: gh release download "${VERS}" -p ziti-sdk-swift-docs.tgz
       env:
+        VERS: ${{ needs.publish-xcframework.outputs.tag_name }}
         GITHUB_TOKEN: ${{ github.token }}
 
     - name: Extract Docs
@@ -120,4 +124,4 @@ jobs:
       uses: JamesIves/github-pages-deploy-action@v4
       with:
         folder: docs
-        branch: ${{ steps.get_release.outputs.gh_pages_branch }}
+        branch: ${{ needs.publish-xcframework.outputs.gh_pages_branch }}
