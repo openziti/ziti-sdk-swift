@@ -7,6 +7,9 @@ jobs:
 
   publish-xcframework:
     runs-on: ubuntu-latest
+    outputs:
+      tag_name: ${{ steps.get_release.outputs.tag_name }}
+      gh_pages_branch: ${{ steps.get_release.outputs.gh_pages_branch }}
     steps:
     - name: Checkout Project
       uses: actions/checkout@v7
@@ -30,6 +33,27 @@ jobs:
         gh release download "${VERS}" -p CZiti.xcframework.zip
       env:
         VERS: ${{ steps.get_release.outputs.tag_name }}
+        GITHUB_TOKEN: ${{ github.token }}
+
+    # CI builds the xcframework with the version of the drafted release. Fails if the
+    # draft's tag was changed by hand after that build (use version labels instead).
+    - name: Verify xcframework Version
+      run: |
+        asset=CZiti.xcframework.version.txt
+        if ! gh release view "${VERS}" --json assets -q '.assets[].name' | grep -qxF "${asset}"; then
+          echo "::error::Release '${VERS}' has no ${asset} asset, so the xcframework version can't be verified. It was probably drafted before CI uploaded that asset. Change the release back to a draft, re-run CI on '${TARGET}', then publish it again."
+          exit 1
+        fi
+        gh release download "${VERS}" -p "${asset}"
+        built=$(cat CZiti.xcframework.version.txt)
+        if [ "${built}" != "${VERS}" ]; then
+          echo "::error::CZiti.xcframework reports version '${built}', but the release is '${VERS}'"
+          exit 1
+        fi
+        echo "CZiti.xcframework version: ${built}"
+      env:
+        VERS: ${{ steps.get_release.outputs.tag_name }}
+        TARGET: ${{ github.event.release.target_commitish }}
         GITHUB_TOKEN: ${{ github.token }}
 
     - name: Compute Checksum
@@ -72,7 +96,6 @@ jobs:
         VERS: ${{ steps.get_release.outputs.tag_name }}
         CHKSM: ${{ steps.calc_checksum.outputs.checksum }}
       run: |
-        echo ${VERS} > version 
         $(go env GOPATH)/bin/ziti-ci configure-git
         echo "Updating remote to ssh ziti-sdk-swift-dist"
         git remote set-url origin git@github.com:openziti/ziti-sdk-swift-dist.git
@@ -83,6 +106,7 @@ jobs:
 
   publish-docs:
     runs-on: ubuntu-latest
+    needs: [ publish-xcframework ] # don't publish docs for a release that fails verification
     concurrency: ci-${{ github.ref }}
     steps:
     - name: Checkout Project
@@ -91,8 +115,9 @@ jobs:
         fetch-depth: 0
 
     - name: Download Docs
-      run: gh release download -p ziti-sdk-swift-docs.tgz
+      run: gh release download "${VERS}" -p ziti-sdk-swift-docs.tgz
       env:
+        VERS: ${{ needs.publish-xcframework.outputs.tag_name }}
         GITHUB_TOKEN: ${{ github.token }}
 
     - name: Extract Docs
@@ -104,4 +129,4 @@ jobs:
       uses: JamesIves/github-pages-deploy-action@v4
       with:
         folder: docs
-        branch: ${{ steps.get_release.outputs.gh_pages_branch }}
+        branch: ${{ needs.publish-xcframework.outputs.gh_pages_branch }}

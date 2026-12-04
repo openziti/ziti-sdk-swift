@@ -1256,6 +1256,73 @@ import CZitiPrivate
         connectionsLock.unlock()
     }
     
+    /// FIPS mode of the TLS library
+    public enum FipsStatus : CustomStringConvertible, Sendable {
+        /// FIPS validated crypto is in effect, using the named module (empty if the library can't identify it)
+        case enabled(module:String)
+        /// The TLS library supports FIPS mode, but it is not active
+        case disabled
+        /// The TLS library has no FIPS mode, or cannot report it
+        case unsupported
+
+        public var description: String {
+            switch self {
+            case .enabled(let module): return module.isEmpty ? "Enabled" : "Enabled (\(module))"
+            case .disabled: return "Disabled"
+            case .unsupported: return "Unsupported"
+            }
+        }
+    }
+
+    /// Versions of this SDK, the OpenZiti libraries it wraps, and the TLS library they use
+    public struct Versions : Sendable {
+        /// ziti-sdk-swift. The release version for published builds (e.g. `0.42.3`), otherwise
+        /// `git describe` when the SDK was built (e.g. `0.42.2-2-g6c9388d`)
+        public let swiftSdk:String
+        /// ziti-sdk-c version, revision, and build date
+        public let cSdk:(version:String, revision:String, buildDate:String)
+        /// ziti-tunnel-sdk-c
+        public let tunnelSdk:String
+        /// tlsuv
+        public let tlsuv:String
+        /// Implementation and version of the TLS library used by tlsuv (e.g. `OpenSSL 3.5.0 8 Apr 2025`)
+        public let tlsLibrary:String
+        /// FIPS mode of the TLS library
+        public let fips:FipsStatus
+    }
+
+    /// Versions of this SDK and the libraries it is built with. Computed once, on first access.
+    public static let versions:Versions = {
+        let str:(UnsafePointer<CChar>?) -> String = { $0 != nil ? String(cString: $0!) : "" }
+
+        var cSdk = ("", "", "")
+        if let v = ziti_get_version()?.pointee {
+            cSdk = (str(v.version), str(v.revision), str(v.build_date))
+        }
+
+        var tlsLibrary = ""
+        var fips = FipsStatus.unsupported
+        if let tls = default_tls_context() {
+            tlsLibrary = str(tls.pointee.version?())
+            if let fipsStatus = tls.pointee.fips_status {
+                var module = [CChar](repeating: 0, count: 128)
+                switch fipsStatus(tls, &module, module.count) {
+                case TLS_FIPS_ENABLED: fips = .enabled(module: String(cString: module))
+                case TLS_FIPS_DISABLED: fips = .disabled
+                default: fips = .unsupported
+                }
+            }
+            tls.pointee.free_ctx(tls)
+        }
+
+        return Versions(swiftSdk: zitiSwiftSdkVersion,
+                        cSdk: cSdk,
+                        tunnelSdk: str(ziti_tunneler_version()),
+                        tlsuv: str(tlsuv_version()),
+                        tlsLibrary: tlsLibrary,
+                        fips: fips)
+    }()
+
     /// Get the version of the wrapped Ziti C SDK
     ///
     /// - Returns: tuple  of version, revision, buildDate

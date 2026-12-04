@@ -76,6 +76,8 @@
 		5AB830A7247432C40089AF93 /* ZitiTunnelClientConfigV1.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AB83098247432C40089AF93 /* ZitiTunnelClientConfigV1.swift */; };
 		5AB830A8247432C40089AF93 /* ZitiEnroller.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AB83099247432C40089AF93 /* ZitiEnroller.swift */; };
 		5AB830A9247432C50089AF93 /* ZitiIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AB8309A247432C40089AF93 /* ZitiIdentity.swift */; };
+		5AF1D2E32F10000100C0FFEE /* ZitiSwiftSdkVersion.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AF1D2E22F10000100C0FFEE /* ZitiSwiftSdkVersion.swift */; };
+		5AF1D2E42F10000100C0FFEE /* ZitiSwiftSdkVersion.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AF1D2E22F10000100C0FFEE /* ZitiSwiftSdkVersion.swift */; };
 		5AB830AA247432C50089AF93 /* Ziti.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AB8309B247432C40089AF93 /* Ziti.swift */; };
 		5AB830AB247432C50089AF93 /* ziti.c in Sources */ = {isa = PBXBuildFile; fileRef = 5AB8309C247432C40089AF93 /* ziti.c */; };
 		5AB830AC2474330D0089AF93 /* ZitiError.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AB8308F247432C40089AF93 /* ZitiError.swift */; };
@@ -284,6 +286,7 @@
 		5AB83098247432C40089AF93 /* ZitiTunnelClientConfigV1.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = ZitiTunnelClientConfigV1.swift; sourceTree = "<group>"; };
 		5AB83099247432C40089AF93 /* ZitiEnroller.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = ZitiEnroller.swift; sourceTree = "<group>"; };
 		5AB8309A247432C40089AF93 /* ZitiIdentity.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = ZitiIdentity.swift; sourceTree = "<group>"; };
+		5AF1D2E22F10000100C0FFEE /* ZitiSwiftSdkVersion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ZitiSwiftSdkVersion.swift; sourceTree = "<group>"; };
 		5AB8309B247432C40089AF93 /* Ziti.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = Ziti.swift; sourceTree = "<group>"; };
 		5AB8309C247432C40089AF93 /* ziti.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = ziti.c; sourceTree = "<group>"; };
 		5AB830BE247489C30089AF93 /* cziti.sample-ios.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "cziti.sample-ios.app"; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -545,6 +548,7 @@
 			children = (
 				5A29E5ED2681649500EED54C /* ProjectModule */,
 				5AB8309B247432C40089AF93 /* Ziti.swift */,
+				5AF1D2E22F10000100C0FFEE /* ZitiSwiftSdkVersion.swift */,
 				5AB8309A247432C40089AF93 /* ZitiIdentity.swift */,
 				5AF0C4102489987500CD4DAE /* ZitiClaims.swift */,
 				5A8B0B65258EDD1100182437 /* ZitiEvent.swift */,
@@ -702,6 +706,7 @@
 			buildConfigurationList = 5AB6DF6E244B7C3C00F4B4E0 /* Build configuration list for PBXNativeTarget "CZiti-macOS" */;
 			buildPhases = (
 				5AB6DF64244B7C3C00F4B4E0 /* Headers */,
+				5AF1D2E02F10000100C0FFEE /* Generate SDK Version */,
 				5AB6DF65244B7C3C00F4B4E0 /* Sources */,
 				5AB6DF66244B7C3C00F4B4E0 /* Frameworks */,
 			);
@@ -718,6 +723,7 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = 5AB6DFB3244B990A00F4B4E0 /* Build configuration list for PBXNativeTarget "CZiti-iOS" */;
 			buildPhases = (
+				5AF1D2E12F10000100C0FFEE /* Generate SDK Version */,
 				5AB6DFAB244B990A00F4B4E0 /* Sources */,
 				5AB6DFAC244B990A00F4B4E0 /* Frameworks */,
 				5AB6DFAD244B990A00F4B4E0 /* CopyFiles */,
@@ -863,6 +869,49 @@
 		};
 /* End PBXResourcesBuildPhase section */
 
+/* Begin PBXShellScriptBuildPhase section */
+		5AF1D2E02F10000100C0FFEE /* Generate SDK Version */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Generate SDK Version";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(SRCROOT)/lib/ZitiSwiftSdkVersion.swift",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "\"${SRCROOT}/etc/gen_swift_sdk_version.sh\" \"${SRCROOT}/lib/ZitiSwiftSdkVersion.swift\"\n";
+		};
+		5AF1D2E12F10000100C0FFEE /* Generate SDK Version */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Generate SDK Version";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(SRCROOT)/lib/ZitiSwiftSdkVersion.swift",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "\"${SRCROOT}/etc/gen_swift_sdk_version.sh\" \"${SRCROOT}/lib/ZitiSwiftSdkVersion.swift\"\n";
+		};
+/* End PBXShellScriptBuildPhase section */
+
 /* Begin PBXSourcesBuildPhase section */
 		4414BEF5BF5C61470BC1D392 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
@@ -915,6 +964,7 @@
 				5A71D8C1262885EF00504002 /* ZitiMfaEnrollment.swift in Sources */,
 				5AC9EA1E26FB8A0700AB888D /* ZitiPostureQuery.swift in Sources */,
 				5AB830AA247432C50089AF93 /* Ziti.swift in Sources */,
+				5AF1D2E32F10000100C0FFEE /* ZitiSwiftSdkVersion.swift in Sources */,
 				5AB830AB247432C50089AF93 /* ziti.c in Sources */,
 				5AB830A2247432C40089AF93 /* ZitiUnretained.swift in Sources */,
 				5AA298AD2585935F001F7502 /* ZitiTunnel.swift in Sources */,
@@ -951,6 +1001,7 @@
 				5A71D8C2262885EF00504002 /* ZitiMfaEnrollment.swift in Sources */,
 				5AC9EA1F26FB8A0700AB888D /* ZitiPostureQuery.swift in Sources */,
 				5AB830B8247433390089AF93 /* Ziti.swift in Sources */,
+				5AF1D2E42F10000100C0FFEE /* ZitiSwiftSdkVersion.swift in Sources */,
 				5AB830B92474333D0089AF93 /* ziti.c in Sources */,
 				5AB830B02474331C0089AF93 /* ZitiUnretained.swift in Sources */,
 				5AA298AE2585935F001F7502 /* ZitiTunnel.swift in Sources */,
