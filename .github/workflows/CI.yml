@@ -11,6 +11,13 @@ on:
 permissions:
   contents: write
 
+# Runs on the same branch share one draft release and upload to it with overwrite. Cancel an
+# older run when a newer one starts, so a build of an older commit can't replace the newer
+# commit's release assets.
+concurrency:
+  group: ci-build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-tsdk:
     runs-on: macos-15

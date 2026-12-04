@@ -39,7 +39,12 @@ jobs:
     # draft's tag was changed by hand after that build (use version labels instead).
     - name: Verify xcframework Version
       run: |
-        gh release download "${VERS}" -p CZiti.xcframework.version.txt
+        asset=CZiti.xcframework.version.txt
+        if ! gh release view "${VERS}" --json assets -q '.assets[].name' | grep -qxF "${asset}"; then
+          echo "::error::Release '${VERS}' has no ${asset} asset, so the xcframework version can't be verified. It was probably drafted before CI uploaded that asset. Change the release back to a draft, re-run CI on '${TARGET}', then publish it again."
+          exit 1
+        fi
+        gh release download "${VERS}" -p "${asset}"
         built=$(cat CZiti.xcframework.version.txt)
         if [ "${built}" != "${VERS}" ]; then
           echo "::error::CZiti.xcframework reports version '${built}', but the release is '${VERS}'"
@@ -48,6 +53,7 @@ jobs:
         echo "CZiti.xcframework version: ${built}"
       env:
         VERS: ${{ steps.get_release.outputs.tag_name }}
+        TARGET: ${{ github.event.release.target_commitish }}
         GITHUB_TOKEN: ${{ github.token }}
 
     - name: Compute Checksum
