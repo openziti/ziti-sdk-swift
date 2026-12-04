@@ -26,7 +26,7 @@ jobs:
 
     steps:
     - name: Checkout Project
-      uses: actions/checkout@v4
+      uses: actions/checkout@v7
       with:
         submodules: true
 
@@ -52,7 +52,7 @@ jobs:
         common_key="${KEY_PREFIX}-vcpkg_json_md5=$(md5sum ./deps/ziti-tunnel-sdk-c/vcpkg.json | awk '{ print $1 }')"
         echo "key=${common_key}-ImageVersion=${ImageVersion}" | tee -a $GITHUB_OUTPUT      
 
-    - uses: actions/cache@v5
+    - uses: actions/cache@v6
       with:
         key: ${{ steps.get_vcpkg_cache_key.outputs.key }}
         path: ./deps/ziti-tunnel-sdk-c/${{ matrix.spec.toolchain }}/vcpkg_cache
@@ -68,7 +68,7 @@ jobs:
         tar -cvzf ${{ matrix.spec.name }}.tgz -C ./deps/ziti-tunnel-sdk-c ${{ matrix.spec.name }}
 
     - name: Upload Build
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: ${{ matrix.spec.name }}
         path: ${{ matrix.spec.name }}.tgz
@@ -79,7 +79,7 @@ jobs:
 
     steps:
     - name: Checkout Project
-      uses: actions/checkout@v3
+      uses: actions/checkout@v7
       with:
         submodules: true
 
@@ -88,7 +88,7 @@ jobs:
         xcode-version: '26.2'
 
     - name: Download Artifacts
-      uses: actions/download-artifact@v4
+      uses: actions/download-artifact@v7
 
     - name: Extract TSDK Builds
       run: |
@@ -179,7 +179,7 @@ jobs:
         pushd ./dist && zip -r ../CZiti.xcframework.zip CZiti.xcframework && popd
 
     - name: Upload CZiti.xcframework
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: CZiti.xcframework
         path: CZiti.xcframework.zip
@@ -196,7 +196,7 @@ jobs:
         tar -cvzf ./ziti-sdk-swift-docs.tgz -C ./docs .
 
     - name: Upload Docs
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: ziti-sdk-swift-docs
         path: ziti-sdk-swift-docs.tgz
@@ -207,23 +207,23 @@ jobs:
     if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/alpha')
     steps:
     - name: Checkout Project
-      uses: actions/checkout@v4
+      uses: actions/checkout@v7
       with:
         fetch-depth: 0
 
     - name: Download Docs
-      uses: actions/download-artifact@v4
+      uses: actions/download-artifact@v7
       with:
         name: ziti-sdk-swift-docs
 
     - name: Download CZiti.xcframework
-      uses: actions/download-artifact@v4
+      uses: actions/download-artifact@v7
       with:
         name: CZiti.xcframework
 
     - name: Draft Release
       id: release_drafter
-      uses: release-drafter/release-drafter@v5
+      uses: release-drafter/release-drafter@v7
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
