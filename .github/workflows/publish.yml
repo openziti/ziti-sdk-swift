@@ -96,7 +96,6 @@ jobs:
         VERS: ${{ steps.get_release.outputs.tag_name }}
         CHKSM: ${{ steps.calc_checksum.outputs.checksum }}
       run: |
-        echo ${VERS} > version 
         $(go env GOPATH)/bin/ziti-ci configure-git
         echo "Updating remote to ssh ziti-sdk-swift-dist"
         git remote set-url origin git@github.com:openziti/ziti-sdk-swift-dist.git
