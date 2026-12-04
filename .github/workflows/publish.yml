@@ -32,6 +32,21 @@ jobs:
         VERS: ${{ steps.get_release.outputs.tag_name }}
         GITHUB_TOKEN: ${{ github.token }}
 
+    # CI builds the xcframework with the version of the drafted release. Fails if the
+    # draft's tag was changed by hand after that build (use version labels instead).
+    - name: Verify xcframework Version
+      run: |
+        gh release download "${VERS}" -p CZiti.xcframework.version.txt
+        built=$(cat CZiti.xcframework.version.txt)
+        if [ "${built}" != "${VERS}" ]; then
+          echo "::error::CZiti.xcframework reports version '${built}', but the release is '${VERS}'"
+          exit 1
+        fi
+        echo "CZiti.xcframework version: ${built}"
+      env:
+        VERS: ${{ steps.get_release.outputs.tag_name }}
+        GITHUB_TOKEN: ${{ github.token }}
+
     - name: Compute Checksum
       id: calc_checksum
       run: |
@@ -83,6 +98,7 @@ jobs:
 
   publish-docs:
     runs-on: ubuntu-latest
+    needs: [ publish-xcframework ] # don't publish docs for a release that fails verification
     concurrency: ci-${{ github.ref }}
     steps:
     - name: Checkout Project
