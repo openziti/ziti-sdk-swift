@@ -1257,7 +1257,7 @@ import CZitiPrivate
     }
     
     /// FIPS mode of the TLS library
-    public enum FipsStatus : CustomStringConvertible {
+    public enum FipsStatus : CustomStringConvertible, Sendable {
         /// FIPS validated crypto is in effect, using the named module (empty if the library can't identify it)
         case enabled(module:String)
         /// The TLS library supports FIPS mode, but it is not active
@@ -1275,7 +1275,7 @@ import CZitiPrivate
     }
 
     /// Versions of this SDK, the OpenZiti libraries it wraps, and the TLS library they use
-    public struct Versions {
+    public struct Versions : Sendable {
         /// ziti-sdk-swift. The release version for published builds (e.g. `0.42.3`), otherwise
         /// `git describe` when the SDK was built (e.g. `0.42.2-2-g6c9388d`)
         public let swiftSdk:String
