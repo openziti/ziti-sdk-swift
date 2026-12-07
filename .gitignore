@@ -6,6 +6,9 @@ include/
 build/
 docs/
 
+# for ziti-ci configure-git:
+version
+
 dev-build_all.sh
 workspace-settings-overrides.xcconfig
 
