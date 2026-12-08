@@ -408,7 +408,7 @@ class ZitiUrlProtocolTests: XCTestCase {
     /// Issue #354: the body buffer handed to tlsuv_http_req_data() was freed right away, but tlsuv queues the
     /// pointer and writes it later, so the request went out with the right length and the wrong bytes.
     func testHttpBodyIsQueuedIntact() throws {
-        let body = Data((0..<67).map { UInt8($0 & 0xff) })
+        let body = testBytes(67, step: 1)
         var request = URLRequest(url: URL(string: "http://a.example.com:8080/x")!)
         request.httpMethod = "POST"
         request.httpBody = body
@@ -422,7 +422,7 @@ class ZitiUrlProtocolTests: XCTestCase {
     }
 
     func testHttpBodyStreamIsQueuedIntact() throws {
-        let body = Data((0..<67).map { UInt8(($0 * 7) & 0xff) })
+        let body = testBytes(67, step: 7)
         let (result, zup) = try streamBody(streamRequest(InputStream(data: body), contentLength: body.count))
 
         XCTAssertEqual(result.body, body)
@@ -433,7 +433,7 @@ class ZitiUrlProtocolTests: XCTestCase {
 
     /// a large stream body is sent whole, a chunk at a time, without queuing more than a few chunks to tlsuv
     func testLargeHttpBodyStreamIsStreamedInChunks() throws {
-        let body = Data((0..<(1024 * 1024 + 123)).map { UInt8(($0 * 31) & 0xff) })
+        let body = testBytes(1024 * 1024 + 123, step: 31)
         let (result, zup) = try streamBody(streamRequest(InputStream(data: body), contentLength: body.count))
 
         XCTAssertEqual(result.body, body)
@@ -446,7 +446,7 @@ class ZitiUrlProtocolTests: XCTestCase {
 
     /// bytes past Content-Length are not sent
     func testLongHttpBodyStreamSendsContentLength() throws {
-        let body = Data((0..<100).map { UInt8($0) })
+        let body = testBytes(100, step: 1)
         let (result, zup) = try streamBody(streamRequest(InputStream(data: body), contentLength: 60))
 
         XCTAssertEqual(result.body, body.prefix(60))
@@ -565,6 +565,17 @@ class ZitiUrlProtocolTests: XCTestCase {
 }
 
 extension ZitiUrlProtocolTests {
+    /// `count` bytes of a repeating pattern: byte i is (i * step) & 0xff.
+    /// written out with explicit types, since the inline closure took the CI compiler too long to type-check
+    fileprivate func testBytes(_ count:Int, step:Int) -> Data {
+        var data = Data(count: count)
+        for i in 0..<count {
+            let v:Int = (i * step) & 0xff
+            data[i] = UInt8(v)
+        }
+        return data
+    }
+
     private func streamRequest(_ stream:InputStream, contentLength:Int) -> URLRequest {
         var request = URLRequest(url: URL(string: "http://a.example.com:8080/x")!)
         request.httpMethod = "POST"
