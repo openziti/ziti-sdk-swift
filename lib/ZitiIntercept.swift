@@ -24,7 +24,12 @@ class ZitiIntercept : NSObject, ZitiUnretained {
     var clt = tlsuv_http_t()
     var zs = tlsuv_src_t()
     var hdrs:[String:String]? = nil
-    
+
+    // queues request body data. replaceable so tests can observe what is handed to tlsuv
+    var reqData:(UnsafeMutablePointer<tlsuv_http_req_t>?, UnsafePointer<CChar>?, Int, tlsuv_http_body_cb?) -> Int32 = {
+        tlsuv_http_req_data($0, $1, $2, $3)
+    }
+
     static var releasePending:[ZitiIntercept] = []
 
     init(_ ziti:Ziti, _ name:String, _ urlStr:String, _ idleTime:Int) {
@@ -97,26 +102,24 @@ class ZitiIntercept : NSObject, ZitiUnretained {
             
             // Add body
             if let body = zup.request.httpBody {
-                let ptr = UnsafeMutablePointer<Int8>.allocate(capacity: body.count)
-                let bytes:[Int8] = body.map{ Int8(bitPattern: $0) }
-                ptr.initialize(from: bytes, count: body.count)
-                tlsuv_http_req_data(req, ptr, body.count, nil)
-                ptr.deallocate()
+                sendBody(req, body)
             } else if let stream = zup.request.httpBodyStream {
                 if let clv = zup.request.allHTTPHeaderFields?["Content-Length"], let contentLen = Int(clv) {
                     var body = Data()
-                    let ptr = UnsafeMutablePointer<UInt8>.allocate(capacity: contentLen)
+                    let bufSize = max(1, min(contentLen, 64 * 1024))
+                    let buf = UnsafeMutablePointer<UInt8>.allocate(capacity: bufSize)
+                    defer { buf.deallocate() }
                     stream.open()
                     while stream.hasBytesAvailable {
-                        let n = stream.read(ptr, maxLength: contentLen)
-                        body.append(ptr, count: n)
+                        let n = stream.read(buf, maxLength: bufSize)
+                        if n <= 0 { break }
+                        body.append(buf, count: n)
+                    }
+                    if let err = stream.streamError {
+                        log.error("error reading request body stream: \(err)")
                     }
                     stream.close()
-                    
-                    _ = ptr.withMemoryRebound(to: Int8.self, capacity: body.count) {
-                        tlsuv_http_req_data(req, $0, body.count, nil)
-                    }
-                    ptr.deallocate()
+                    sendBody(req, body)
                 } else {
                     // TODO: Transfer-Encoding:chunked
                     let encoding = zup.request.allHTTPHeaderFields?["Transfer-Encoding"] ?? ""
@@ -125,5 +128,26 @@ class ZitiIntercept : NSObject, ZitiUnretained {
             }
         }
         return req
+    }
+
+    // tlsuv_http_req_data() queues the caller's buffer without copying it, and
+    // invokes the callback once the chunk has been written (or the request fails).
+    // Hand it a heap copy of the body and free that copy in the callback.
+    static private let on_req_body_done:tlsuv_http_body_cb = { _, chunk, _ in
+        chunk?.deallocate()
+    }
+
+    private func sendBody(_ req:UnsafeMutablePointer<tlsuv_http_req_t>?, _ body:Data) {
+        guard body.count > 0 else { return }
+        let ptr = UnsafeMutablePointer<Int8>.allocate(capacity: body.count)
+        body.withUnsafeBytes { raw in
+            ptr.initialize(from: raw.bindMemory(to: Int8.self).baseAddress!, count: body.count)
+        }
+        let rc = reqData(req, ptr, body.count, ZitiIntercept.on_req_body_done)
+        if rc != 0 {
+            // tlsuv did not take ownership of the chunk
+            log.error("failed to send request body: \(rc)")
+            ptr.deallocate()
+        }
     }
 }

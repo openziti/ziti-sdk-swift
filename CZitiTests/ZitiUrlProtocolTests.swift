@@ -306,6 +306,103 @@ class ZitiUrlProtocolTests: XCTestCase {
         XCTAssertFalse(isClosing(b))
         XCTAssertEqual(ZitiUrlProtocol.intercepts.count, 2)
     }
+
+    // MARK: - request body (issue #354)
+
+    /// Issue #354: the body buffer handed to tlsuv_http_req_data() was freed right away, but tlsuv queues the
+    /// pointer and writes it later, so the request went out with the right length and the wrong bytes.
+    func testHttpBodyIsQueuedIntact() throws {
+        let body = Data((0..<67).map { UInt8($0 & 0xff) })
+        var request = URLRequest(url: URL(string: "http://a.example.com:8080/x")!)
+        request.httpMethod = "POST"
+        request.httpBody = body
+
+        let chunks = try queueBody(request)
+
+        XCTAssertEqual(chunks.count, 1)
+        XCTAssertEqual(chunks.first?.data, body, "queued body must still hold the request bytes when tlsuv writes it")
+        XCTAssertEqual(chunks.first?.hasCallback, true, "queued body must be released by tlsuv's write callback, not before")
+        XCTAssertEqual(chunks.first?.rc, 0)
+    }
+
+    func testHttpBodyStreamIsQueuedIntact() throws {
+        let body = Data((0..<67).map { UInt8(($0 * 7) & 0xff) })
+        var request = URLRequest(url: URL(string: "http://a.example.com:8080/x")!)
+        request.httpMethod = "POST"
+        request.httpBodyStream = InputStream(data: body)
+        request.setValue("\(body.count)", forHTTPHeaderField: "Content-Length")
+
+        let chunks = try queueBody(request, churnSize: body.count)
+
+        XCTAssertEqual(chunks.count, 1)
+        XCTAssertEqual(chunks.first?.data, body)
+        XCTAssertEqual(chunks.first?.hasCallback, true)
+    }
+
+    /// a stream body bigger than one read must be sent whole, not just the last read
+    func testLargeHttpBodyStreamIsQueuedWhole() throws {
+        let body = Data((0..<(200 * 1024)).map { UInt8(($0 * 31) & 0xff) })
+        var request = URLRequest(url: URL(string: "http://a.example.com:8080/x")!)
+        request.httpMethod = "PUT"
+        request.httpBodyStream = InputStream(data: body)
+        request.setValue("\(body.count)", forHTTPHeaderField: "Content-Length")
+
+        let chunks = try queueBody(request)
+
+        XCTAssertEqual(chunks.count, 1)
+        XCTAssertEqual(chunks.first?.data, body)
+    }
+
+    /// tlsuv refuses a body for GET without taking the buffer, so ZitiIntercept frees it. the request is still created
+    func testBodyOnGetIsRejectedByTlsuv() throws {
+        var request = URLRequest(url: URL(string: "http://a.example.com:8080/x")!)
+        request.httpMethod = "GET"
+        request.httpBody = Data("ignored".utf8)
+
+        let chunks = try queueBody(request)
+
+        XCTAssertEqual(chunks.count, 1)
+        XCTAssertNotEqual(chunks.first?.rc, 0)
+    }
+
+    /// creates the request on an intercept without running the loop, so it stays queued and never dials.
+    /// returns what was handed to tlsuv_http_req_data(), read after the request was created.
+    private func queueBody(_ request:URLRequest, churnSize:Int? = nil) throws -> [QueuedChunk] {
+        add(try urlService("svc", "http", "a.example.com", 8080))
+        let intercept = try XCTUnwrap(ZitiUrlProtocol.intercepts["http://a.example.com:8080"])
+
+        var calls:[(ptr:UnsafePointer<CChar>?, len:Int, hasCallback:Bool, rc:Int32)] = []
+        intercept.reqData = { req, ptr, len, cb in
+            let rc = tlsuv_http_req_data(req, ptr, len, cb)
+            calls.append((ptr, len, cb != nil, rc))
+            return rc
+        }
+
+        let zup = ZitiUrlProtocol(request: request, cachedResponse: nil, client: nil)
+        _ = try XCTUnwrap(intercept.createRequest(zup, "/x", { _, _ in }, { _, _, _ in },
+                                                  Unmanaged.passUnretained(zup).toOpaque()))
+
+        // reuse any memory freed while creating the request, so a dangling body pointer no longer holds the body
+        let len = churnSize ?? request.httpBody?.count ?? 0
+        let churn = (0..<256).map { _ -> UnsafeMutableRawPointer in
+            let p = malloc(max(len, 1))!
+            memset(p, 0xa5, len)
+            return p
+        }
+        defer { churn.forEach { free($0) } }
+
+        // only read bodies tlsuv accepted. a rejected one has been freed, as it should be
+        return calls.map { c in
+            QueuedChunk(data: c.rc == 0 ? c.ptr.map { Data(bytes: $0, count: c.len) } : nil,
+                        hasCallback: c.hasCallback, rc: c.rc)
+        }
+    }
+}
+
+private struct QueuedChunk {
+    let data:Data?
+    let hasCallback:Bool
+    let rc:Int32
 }
 
 /// records the error reported to the client
