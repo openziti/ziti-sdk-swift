@@ -19,67 +19,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build-tsdk:
-    runs-on: macos-15
-
-    strategy:
-      matrix:
-        spec:
-        - { name: 'build-iphoneos-arm64', toolchain: 'iOS-arm64' }
-        - { name: 'build-iphonesimulator-x86_64', toolchain: 'iOS-Simulator-x86_64' }
-        - { name: 'build-iphonesimulator-arm64', toolchain: 'iOS-Simulator-arm64' }
-        - { name: 'build-macosx-arm64', toolchain: 'macOS-arm64' }
-        - { name: 'build-macosx-x86_64', toolchain: 'macOS-x86_64' }
-
-    steps:
-    - name: Checkout Project
-      uses: actions/checkout@v7
-      with:
-        submodules: true
-
-    - uses: maxim-lobanov/setup-xcode@v1
-      with:
-        xcode-version: '26.2'
-
-    - name: macOS tools
-      if: runner.os == 'macOS'
-      shell: bash
-      run: brew install autoconf autoconf-archive automake libtool pkg-config
-
-    - uses: lukka/run-vcpkg@v11
-      with:
-        vcpkgJsonGlob: './deps/ziti-tunnel-sdk-c/vcpkg.json'
-
-    - name: get vcpkg cache key
-      id: get_vcpkg_cache_key
-      shell: bash
-      env:
-        KEY_PREFIX: vcpkg_cache-${{ matrix.spec.toolchain }}
-      run: |
-        common_key="${KEY_PREFIX}-vcpkg_json_md5=$(md5sum ./deps/ziti-tunnel-sdk-c/vcpkg.json | awk '{ print $1 }')"
-        echo "key=${common_key}-ImageVersion=${ImageVersion}" | tee -a $GITHUB_OUTPUT      
-
-    - uses: actions/cache@v6
-      with:
-        key: ${{ steps.get_vcpkg_cache_key.outputs.key }}
-        path: ./deps/ziti-tunnel-sdk-c/${{ matrix.spec.toolchain }}/vcpkg_cache
-
-    - name: ${{ matrix.spec.name }}
-      env:
-        TOOLCHAIN: ${{ matrix.spec.toolchain && format('../../toolchains/{0}.cmake', matrix.spec.toolchain) || '' }}
-        VCPKG_BINARY_SOURCES: "clear;files,/Users/runner/work/ziti-sdk-swift/ziti-sdk-swift/deps/ziti-tunnel-sdk-c/${{ matrix.spec.toolchain }}/vcpkg_cache,readwrite"
-      run: |
-        (cd deps/ziti-tunnel-sdk-c && git fetch --tags)
-        cmake -DCMAKE_BUILD_TYPE=RelWithDebInfo -DTLSUV_TLSLIB=openssl -DEXCLUDE_PROGRAMS=ON -DVCPKG_INSTALL_OPTIONS="--overlay-ports=./deps/ziti-tunnel-sdk-c/vcpkg-overlays/protobuf-c-runtime-only" -DZITI_TUNNEL_BUILD_TESTS=OFF -DCMAKE_TOOLCHAIN_FILE="${TOOLCHAIN}" -S ./deps/ziti-tunnel-sdk-c -B ./deps/ziti-tunnel-sdk-c/${{ matrix.spec.name }}
-        cmake --build ./deps/ziti-tunnel-sdk-c/${{ matrix.spec.name }}
-        tar -cvzf ${{ matrix.spec.name }}.tgz -C ./deps/ziti-tunnel-sdk-c ${{ matrix.spec.name }}
-
-    - name: Upload Build
-      uses: actions/upload-artifact@v7
-      with:
-        name: ${{ matrix.spec.name }}
-        path: ${{ matrix.spec.name }}.tgz
-
   # Runs before the build so the build can report the version the release will have
   # (the release isn't tagged until it is published). Pushes to main/alpha only.
   draft-release:
@@ -98,11 +37,15 @@ jobs:
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+  # Builds the tunnel SDK for every platform and then CZiti in one job, so a run needs only
+  # one macOS runner. macOS runners are shared across the org and often queue for a long
+  # time; each tsdk build is only ~1 minute, so separate jobs cost far more in waiting than
+  # they save in parallelism. (Job name is a required status check on main.)
   build-cziti:
     runs-on: macos-15
-    needs: [ build-tsdk, draft-release ]
+    needs: [ draft-release ]
     # draft-release is skipped for pull requests, which must not skip this job
-    if: ${{ !cancelled() && needs.build-tsdk.result == 'success' && needs.draft-release.result != 'failure' }}
+    if: ${{ !cancelled() && needs.draft-release.result != 'failure' }}
     env:
       # empty for pull requests: etc/gen_swift_sdk_version.sh then uses `git describe`
       ZITI_SWIFT_SDK_VERSION: ${{ needs.draft-release.outputs.tag_name }}
@@ -118,16 +61,58 @@ jobs:
       with:
         xcode-version: '26.2'
 
-    - name: Download Artifacts
-      uses: actions/download-artifact@v7
+    - name: macOS tools
+      run: brew install autoconf autoconf-archive automake libtool pkg-config
 
-    - name: Extract TSDK Builds
+    - uses: lukka/run-vcpkg@v11
+      with:
+        vcpkgJsonGlob: './deps/ziti-tunnel-sdk-c/vcpkg.json'
+
+    - name: get vcpkg cache key
+      id: get_vcpkg_cache_key
+      shell: bash
       run: |
-        ARTIFACT="build-iphoneos-arm64"; tar -xzvf ${ARTIFACT}/${ARTIFACT}.tgz -C ./deps/ziti-tunnel-sdk-c
-        ARTIFACT="build-iphonesimulator-x86_64"; tar -xzvf ${ARTIFACT}/${ARTIFACT}.tgz -C ./deps/ziti-tunnel-sdk-c
-        ARTIFACT="build-iphonesimulator-arm64"; tar -xzvf ${ARTIFACT}/${ARTIFACT}.tgz -C ./deps/ziti-tunnel-sdk-c
-        ARTIFACT="build-macosx-x86_64"; tar -xzvf ${ARTIFACT}/${ARTIFACT}.tgz -C ./deps/ziti-tunnel-sdk-c
-        ARTIFACT="build-macosx-arm64"; tar -xzvf ${ARTIFACT}/${ARTIFACT}.tgz -C ./deps/ziti-tunnel-sdk-c
+        common_key="vcpkg_cache-all-vcpkg_json_md5=$(md5sum ./deps/ziti-tunnel-sdk-c/vcpkg.json | awk '{ print $1 }')"
+        echo "key=${common_key}-ImageVersion=${ImageVersion}" | tee -a $GITHUB_OUTPUT
+
+    # one binary cache directory per toolchain, saved and restored together
+    - uses: actions/cache@v6
+      with:
+        key: ${{ steps.get_vcpkg_cache_key.outputs.key }}
+        path: |
+          ./deps/ziti-tunnel-sdk-c/iOS-arm64/vcpkg_cache
+          ./deps/ziti-tunnel-sdk-c/iOS-Simulator-x86_64/vcpkg_cache
+          ./deps/ziti-tunnel-sdk-c/iOS-Simulator-arm64/vcpkg_cache
+          ./deps/ziti-tunnel-sdk-c/macOS-arm64/vcpkg_cache
+          ./deps/ziti-tunnel-sdk-c/macOS-x86_64/vcpkg_cache
+
+    - name: Build TSDK
+      shell: bash
+      run: |
+        set -euo pipefail
+        tsdk="${GITHUB_WORKSPACE}/deps/ziti-tunnel-sdk-c"
+        toolchains="${GITHUB_WORKSPACE}/deps/toolchains"
+        (cd "${tsdk}" && git fetch --tags)
+        builds=(
+          'build-iphoneos-arm64:iOS-arm64'
+          'build-iphonesimulator-x86_64:iOS-Simulator-x86_64'
+          'build-iphonesimulator-arm64:iOS-Simulator-arm64'
+          'build-macosx-arm64:macOS-arm64'
+          'build-macosx-x86_64:macOS-x86_64'
+        )
+        for spec in "${builds[@]}"; do
+          name="${spec%%:*}"
+          toolchain="${spec##*:}"
+          echo "::group::${name}"
+          mkdir -p "${tsdk}/${toolchain}/vcpkg_cache"
+          export VCPKG_BINARY_SOURCES="clear;files,${tsdk}/${toolchain}/vcpkg_cache,readwrite"
+          cmake -DCMAKE_BUILD_TYPE=RelWithDebInfo -DTLSUV_TLSLIB=openssl -DEXCLUDE_PROGRAMS=ON \
+            -DVCPKG_INSTALL_OPTIONS="--overlay-ports=${tsdk}/vcpkg-overlays/protobuf-c-runtime-only" \
+            -DZITI_TUNNEL_BUILD_TESTS=OFF -DCMAKE_TOOLCHAIN_FILE="${toolchains}/${toolchain}.cmake" \
+            -S "${tsdk}" -B "${tsdk}/${name}"
+          cmake --build "${tsdk}/${name}"
+          echo "::endgroup::"
+        done
 
     - name: Build CZiti
       run: |
