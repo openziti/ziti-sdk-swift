@@ -246,6 +246,102 @@ class ZitiUrlProtocolTests: XCTestCase {
         XCTAssertFalse(ZitiUrlProtocol.reqs.contains(zup), "failed request should be released after stopLoading()")
     }
 
+    /// tlsuv won't send a body on a GET, but the Content-Length header would still go out. fail the request instead
+    func testStartLoadingWithBodyOnGetFailsRequest() throws {
+        add(try urlService("svc", "http", "a.example.com", 8080))
+        var request = URLRequest(url: URL(string: "http://a.example.com:8080/x")!)
+        request.httpMethod = "GET"
+        request.httpBody = Data("body".utf8)
+        request.setValue("4", forHTTPHeaderField: "Content-Length")
+
+        let client = TestClient()
+        let zup = ZitiUrlProtocol(request: request, cachedResponse: nil, client: client)
+        zup.startLoading()
+        runLoopOnce()
+
+        XCTAssertNil(zup.req, "no request should be queued to tlsuv")
+        XCTAssertTrue(zup.finished)
+        runClientThread()
+        XCTAssertNotNil(client.error)
+
+        zup.stopLoading()
+        runLoopOnce()
+        XCTAssertFalse(ZitiUrlProtocol.reqs.contains(zup), "failed request should be released after stopLoading()")
+    }
+
+    func testUnsupportedBodyError() {
+        var request = URLRequest(url: URL(string: "http://a.example.com:8080/x")!)
+        XCTAssertNil(ZitiIntercept.unsupportedBodyError(request), "GET without a body")
+
+        request.httpBody = Data()
+        XCTAssertNil(ZitiIntercept.unsupportedBodyError(request), "GET with an empty body")
+
+        request.httpBody = Data("x".utf8)
+        XCTAssertNotNil(ZitiIntercept.unsupportedBodyError(request), "GET with a body")
+        request.httpMethod = "HEAD"
+        XCTAssertNotNil(ZitiIntercept.unsupportedBodyError(request), "HEAD with a body")
+
+        request.httpBody = nil
+        request.httpBodyStream = InputStream(data: Data("x".utf8))
+        XCTAssertNotNil(ZitiIntercept.unsupportedBodyError(request), "HEAD with a body stream")
+
+        request.httpMethod = "GET"
+        request.setValue("0", forHTTPHeaderField: "Content-Length")
+        XCTAssertNil(ZitiIntercept.unsupportedBodyError(request), "GET with an empty body stream")
+        request.setValue("1", forHTTPHeaderField: "Content-Length")
+        XCTAssertNotNil(ZitiIntercept.unsupportedBodyError(request), "GET with a body stream")
+
+        for method in ["POST", "PUT", "PATCH", "DELETE"] {
+            request.httpMethod = method
+            XCTAssertNil(ZitiIntercept.unsupportedBodyError(request), method)
+        }
+    }
+
+    /// a 303 is followed with a GET, which must not carry the original body or Content-Length
+    func testRedirect303DropsBody() throws {
+        var request = URLRequest(url: URL(string: "http://a.example.com:8080/x")!)
+        request.httpMethod = "POST"
+        request.httpBody = Data("body".utf8)
+        request.setValue("4", forHTTPHeaderField: "Content-Length")
+        request.setValue("text/plain", forHTTPHeaderField: "Content-Type")
+        request.setValue("yes", forHTTPHeaderField: "X-Other")
+        let url = URL(string: "http://a.example.com:8080/y")!
+
+        let r303 = try XCTUnwrap(ZitiUrlProtocol.redirectRequest(request, url, 303))
+        XCTAssertEqual(r303.httpMethod, "GET")
+        XCTAssertNil(r303.httpBody)
+        XCTAssertNil(r303.value(forHTTPHeaderField: "Content-Length"))
+        XCTAssertNil(r303.value(forHTTPHeaderField: "Content-Type"))
+        XCTAssertEqual(r303.value(forHTTPHeaderField: "X-Other"), "yes")
+        XCTAssertNil(ZitiIntercept.unsupportedBodyError(r303))
+
+        let r307 = try XCTUnwrap(ZitiUrlProtocol.redirectRequest(request, url, 307))
+        XCTAssertEqual(r307.httpMethod, "POST")
+        XCTAssertEqual(r307.httpBody, request.httpBody)
+        XCTAssertEqual(r307.value(forHTTPHeaderField: "Content-Length"), "4")
+
+        request.httpMethod = "HEAD"
+        request.httpBody = nil
+        XCTAssertEqual(ZitiUrlProtocol.redirectRequest(request, url, 303)?.httpMethod, "HEAD", "a 303 keeps a HEAD")
+    }
+
+    /// URLSession hands the protocol a POST body as a stream, which was used up sending the original request
+    func testRedirectWithBodyStream() throws {
+        var request = URLRequest(url: URL(string: "http://a.example.com:8080/x")!)
+        request.httpMethod = "POST"
+        request.httpBodyStream = InputStream(data: Data("body".utf8))
+        request.setValue("4", forHTTPHeaderField: "Content-Length")
+        let url = URL(string: "http://a.example.com:8080/y")!
+
+        for code in [301, 302, 307, 308] {
+            XCTAssertNil(ZitiUrlProtocol.redirectRequest(request, url, code), "\(code) can't send the body again")
+        }
+        let r303 = try XCTUnwrap(ZitiUrlProtocol.redirectRequest(request, url, 303))
+        XCTAssertEqual(r303.httpMethod, "GET")
+        XCTAssertNil(r303.httpBodyStream)
+        XCTAssertNil(r303.value(forHTTPHeaderField: "Content-Length"))
+    }
+
     func testStartLoadingAfterServiceRemovedFailsRequest() throws {
         let svc = try urlService("svc", "http", "a.example.com", 8080)
         add(svc)
@@ -327,30 +423,99 @@ class ZitiUrlProtocolTests: XCTestCase {
 
     func testHttpBodyStreamIsQueuedIntact() throws {
         let body = Data((0..<67).map { UInt8(($0 * 7) & 0xff) })
-        var request = URLRequest(url: URL(string: "http://a.example.com:8080/x")!)
-        request.httpMethod = "POST"
-        request.httpBodyStream = InputStream(data: body)
-        request.setValue("\(body.count)", forHTTPHeaderField: "Content-Length")
+        let (result, zup) = try streamBody(streamRequest(InputStream(data: body), contentLength: body.count))
 
-        let chunks = try queueBody(request, churnSize: body.count)
-
-        XCTAssertEqual(chunks.count, 1)
-        XCTAssertEqual(chunks.first?.data, body)
-        XCTAssertEqual(chunks.first?.hasCallback, true)
+        XCTAssertEqual(result.body, body)
+        XCTAssertEqual(result.chunks, 1)
+        XCTAssertNil(result.respCode)
+        XCTAssertNil(zup.bodyError)
     }
 
-    /// a stream body bigger than one read must be sent whole, not just the last read
-    func testLargeHttpBodyStreamIsQueuedWhole() throws {
-        let body = Data((0..<(200 * 1024)).map { UInt8(($0 * 31) & 0xff) })
-        var request = URLRequest(url: URL(string: "http://a.example.com:8080/x")!)
-        request.httpMethod = "PUT"
-        request.httpBodyStream = InputStream(data: body)
-        request.setValue("\(body.count)", forHTTPHeaderField: "Content-Length")
+    /// a large stream body is sent whole, a chunk at a time, without queuing more than a few chunks to tlsuv
+    func testLargeHttpBodyStreamIsStreamedInChunks() throws {
+        let body = Data((0..<(1024 * 1024 + 123)).map { UInt8(($0 * 31) & 0xff) })
+        let (result, zup) = try streamBody(streamRequest(InputStream(data: body), contentLength: body.count))
 
-        let chunks = try queueBody(request)
+        XCTAssertEqual(result.body, body)
+        XCTAssertEqual(result.chunks, (body.count + BodyStreamer.chunkSize - 1) / BodyStreamer.chunkSize)
+        XCTAssertLessThanOrEqual(result.maxInFlight, BodyStreamer.maxInFlight,
+                                 "the body must not be queued to tlsuv faster than it is written")
+        XCTAssertNil(result.respCode)
+        XCTAssertNil(zup.bodyError)
+    }
 
-        XCTAssertEqual(chunks.count, 1)
-        XCTAssertEqual(chunks.first?.data, body)
+    /// bytes past Content-Length are not sent
+    func testLongHttpBodyStreamSendsContentLength() throws {
+        let body = Data((0..<100).map { UInt8($0) })
+        let (result, zup) = try streamBody(streamRequest(InputStream(data: body), contentLength: 60))
+
+        XCTAssertEqual(result.body, body.prefix(60))
+        XCTAssertNil(result.respCode)
+        XCTAssertNil(zup.bodyError)
+    }
+
+    /// a stream that ends before Content-Length bytes cancels the request rather than leaving it short
+    func testShortHttpBodyStreamFailsRequest() throws {
+        let (result, zup) = try streamBody(streamRequest(InputStream(data: Data(repeating: 7, count: 10)),
+                                                         contentLength: 20))
+
+        XCTAssertEqual(result.respCode, Int32(UV_ECANCELED.rawValue))
+        XCTAssertNotNil(zup.bodyError)
+    }
+
+    /// a stream that fails to read cancels the request rather than sending what was read so far
+    func testFailedHttpBodyStreamFailsRequest() throws {
+        let stream = try XCTUnwrap(InputStream(url: URL(fileURLWithPath: "/nonexistent/\(UUID().uuidString)")))
+        let (result, zup) = try streamBody(streamRequest(stream, contentLength: 20))
+
+        XCTAssertEqual(result.chunks, 0)
+        XCTAssertEqual(result.respCode, Int32(UV_ECANCELED.rawValue))
+        XCTAssertNotNil(zup.bodyError)
+    }
+
+    /// tlsuv refusing a chunk before the response arrives would leave the request short, so it is cancelled
+    func testRejectedHttpBodyStreamChunkFailsRequest() throws {
+        let body = Data(repeating: 3, count: BodyStreamer.chunkSize * 3)
+        let (result, zup) = try streamBody(streamRequest(InputStream(data: body), contentLength: body.count),
+                                           rejectChunk: 1)
+
+        XCTAssertEqual(result.chunks, 1)
+        XCTAssertEqual(result.respCode, Int32(UV_ECANCELED.rawValue))
+        XCTAssertNotNil(zup.bodyError)
+    }
+
+    /// tlsuv refusing a chunk because the server already answered must not cancel that answer
+    func testHttpBodyStreamStopsWhenResponseArrivesEarly() throws {
+        let body = Data(repeating: 3, count: BodyStreamer.chunkSize * 3)
+        let (result, zup) = try streamBody(streamRequest(InputStream(data: body), contentLength: body.count),
+                                           rejectChunk: 1, respondedFirst: true)
+
+        XCTAssertEqual(result.chunks, 1)
+        XCTAssertNil(result.respCode, "the request must not be cancelled")
+        XCTAssertNil(zup.bodyError)
+        XCTAssertTrue(result.streamerReleased)
+    }
+
+    /// stopping a request (as stopLoading() does) stops reading the stream and cancels the half-sent request
+    func testStoppedHttpBodyStreamCancelsRequest() throws {
+        let body = Data(repeating: 5, count: BodyStreamer.chunkSize * 8)
+        let (result, zup) = try streamBody(streamRequest(InputStream(data: body), contentLength: body.count),
+                                           stopAfterChunks: 1)
+
+        XCTAssertLessThanOrEqual(result.chunks, 1 + BodyStreamer.maxInFlight)
+        XCTAssertEqual(result.respCode, Int32(UV_ECANCELED.rawValue))
+        XCTAssertNil(zup.bodyError, "the client stopped the request, it isn't a body error")
+        XCTAssertTrue(result.streamerReleased)
+    }
+
+    /// once the request is finished (and freed by tlsuv) the rest of the stream is not queued
+    func testHttpBodyStreamStopsWhenRequestFinished() throws {
+        let body = Data(repeating: 1, count: BodyStreamer.chunkSize * 4)
+        let (result, _) = try streamBody(streamRequest(InputStream(data: body), contentLength: body.count),
+                                         finishAfterChunks: 1)
+
+        XCTAssertLessThan(result.body.count, body.count)
+        XCTAssertLessThanOrEqual(result.chunks, BodyStreamer.maxInFlight)
     }
 
     /// tlsuv refuses a body for GET without taking the buffer, so ZitiIntercept frees it. the request is still created
@@ -367,7 +532,7 @@ class ZitiUrlProtocolTests: XCTestCase {
 
     /// creates the request on an intercept without running the loop, so it stays queued and never dials.
     /// returns what was handed to tlsuv_http_req_data(), read after the request was created.
-    private func queueBody(_ request:URLRequest, churnSize:Int? = nil) throws -> [QueuedChunk] {
+    private func queueBody(_ request:URLRequest) throws -> [QueuedChunk] {
         add(try urlService("svc", "http", "a.example.com", 8080))
         let intercept = try XCTUnwrap(ZitiUrlProtocol.intercepts["http://a.example.com:8080"])
 
@@ -383,7 +548,7 @@ class ZitiUrlProtocolTests: XCTestCase {
                                                   Unmanaged.passUnretained(zup).toOpaque()))
 
         // reuse any memory freed while creating the request, so a dangling body pointer no longer holds the body
-        let len = churnSize ?? request.httpBody?.count ?? 0
+        let len = request.httpBody?.count ?? 0
         let churn = (0..<256).map { _ -> UnsafeMutableRawPointer in
             let p = malloc(max(len, 1))!
             memset(p, 0xa5, len)
@@ -397,6 +562,111 @@ class ZitiUrlProtocolTests: XCTestCase {
                         hasCallback: c.hasCallback, rc: c.rc)
         }
     }
+}
+
+extension ZitiUrlProtocolTests {
+    private func streamRequest(_ stream:InputStream, contentLength:Int) -> URLRequest {
+        var request = URLRequest(url: URL(string: "http://a.example.com:8080/x")!)
+        request.httpMethod = "POST"
+        request.httpBodyStream = stream
+        request.setValue("\(contentLength)", forHTTPHeaderField: "Content-Length")
+        return request
+    }
+
+    /// creates a request with a stream body and plays both the uv loop and tlsuv for it: runs what the streamer
+    /// posts to the loop, and "writes" each chunk handed to tlsuv_http_req_data() by reading it and calling it back.
+    /// the request itself stays queued in tlsuv and never dials.
+    ///
+    /// - Parameter finishAfterChunks: mark the request finished once this many chunks have been written,
+    ///   as if the response arrived and tlsuv freed the request
+    /// - Parameter rejectChunk: tlsuv refuses the chunk with this (0-based) index, as if the request couldn't take more body
+    /// - Parameter respondedFirst: with `rejectChunk`, refuse it because the response already arrived
+    /// - Parameter stopAfterChunks: stop sending once this many chunks have been written, as stopLoading() does
+    fileprivate func streamBody(_ request:URLRequest, finishAfterChunks:Int? = nil, rejectChunk:Int? = nil,
+                                respondedFirst:Bool = false, stopAfterChunks:Int? = nil) throws
+            -> (StreamResult, ZitiUrlProtocol) {
+        add(try urlService("svc", "http", "a.example.com", 8080))
+        let intercept = try XCTUnwrap(ZitiUrlProtocol.intercepts["http://a.example.com:8080"])
+
+        let lock = NSLock()
+        let posted = DispatchSemaphore(value: 0)
+        var ops:[() -> Void] = []
+        intercept.perform = { op in
+            lock.lock(); ops.append(op); lock.unlock()
+            posted.signal()
+        }
+        func nextOp() -> (() -> Void)? {
+            lock.lock(); defer { lock.unlock() }
+            return ops.isEmpty ? nil : ops.removeFirst()
+        }
+
+        typealias Chunk = (req:UnsafeMutablePointer<tlsuv_http_req_t>?, ptr:UnsafePointer<CChar>, len:Int, cb:tlsuv_http_body_cb?)
+        var queued:[Chunk] = []
+        var offered = 0
+        intercept.reqData = { req, ptr, len, cb in
+            defer { offered += 1 }
+            if offered == rejectChunk {
+                if respondedFirst { req?.pointee.state = headers_received }
+                return Int32(UV_EINVAL.rawValue)
+            }
+            queued.append((req, ptr!, len, cb))
+            return 0
+        }
+
+        StreamRespRecorder.code = nil
+        var result = StreamResult()
+        let zup = ZitiUrlProtocol(request: request, cachedResponse: nil, client: nil)
+        let req = try XCTUnwrap(intercept.createRequest(zup, "/x", { resp, _ in StreamRespRecorder.code = resp?.pointee.code },
+                                                        { _, _, _ in }, Unmanaged.passUnretained(zup).toOpaque()))
+
+        let deadline = Date().addingTimeInterval(10)
+        while Date() < deadline {
+            result.maxInFlight = max(result.maxInFlight, queued.count)
+            if let op = nextOp() {
+                op()
+            } else if !queued.isEmpty {
+                // give a read in progress the chance to queue more first, as a slow connection would
+                if posted.wait(timeout: .now() + 0.01) == .success { continue }
+
+                // write the oldest chunk: it must still hold its bytes until it's called back
+                let c = queued.removeFirst()
+                result.body.append(Data(bytes: c.ptr, count: c.len))
+                result.chunks += 1
+                if let n = finishAfterChunks, result.chunks >= n { zup.finished = true }
+                c.cb?(c.req, UnsafeMutablePointer(mutating: c.ptr), 0)
+                if let n = stopAfterChunks, result.chunks == n { zup.bodyStreamer?.cancel() }
+            } else if StreamRespRecorder.code != nil || zup.finished || zup.bodyStreamer == nil
+                        || result.body.count == Int(request.value(forHTTPHeaderField: "Content-Length")!)! {
+                // done, but let the streamer settle: anything it posts now must not queue more
+                if posted.wait(timeout: .now() + 0.1) == .timedOut { break }
+            } else if posted.wait(timeout: .now() + 5) == .timedOut {
+                XCTFail("streamer stalled")
+                break
+            }
+        }
+        result.respCode = StreamRespRecorder.code
+        result.streamerReleased = zup.bodyStreamer == nil
+
+        // a request still queued in tlsuv is failed when the intercept closes, which expects it as it was
+        if respondedFirst && StreamRespRecorder.code == nil { req.pointee.state = created }
+
+        // tlsuv calls back any chunk it still holds when the request ends
+        queued.forEach { $0.cb?($0.req, UnsafeMutablePointer(mutating: $0.ptr), Int(UV_ECANCELED.rawValue)) }
+        return (result, zup)
+    }
+}
+
+fileprivate struct StreamResult {
+    var body = Data()
+    var chunks = 0
+    var maxInFlight = 0
+    var respCode:Int32?
+    var streamerReleased = false
+}
+
+/// the response callback is a C function pointer, so it records here
+private enum StreamRespRecorder {
+    static var code:Int32?
 }
 
 private struct QueuedChunk {
