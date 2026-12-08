@@ -6,6 +6,8 @@
 #   - cmake
 #   - xcpretty
 #
+# The tunnel SDK is built by build_tsdk.sh (also used by CI).
+#
 # `CONFIGURATION=Debug /bin/sh $0` to build Debug configuration
 #
 
@@ -19,52 +21,10 @@ C_SDK_ROOT="${PROJECT_ROOT}/deps/ziti-tunnel-sdk-c"
 : ${SIMS:="Yes"}
 
 function build_tsdk {
-   name=$1
-   toolchain=$2
-
-   echo "Building TSDK for ${name}; toolchain:${toolchain}"
-   rm -rf ./deps/ziti-tunnel-sdk-c/${name}
-
-   local for_mac=""
-   if echo "${name}" | grep -q "macosx"; then for_mac=y; fi
-
-   cmake_build_type=RelWithDebInfo
-   if [ "${CONFIGURATION}" == "Debug" ]; then cmake_build_type="Debug"; fi
-
-   local clang_asan_flags=""
-   if [ -n "${ASAN_ENABLED}" -a -n "${for_mac}" ]; then
-       clang_asan_flags="-DCMAKE_C_FLAGS=-fsanitize=address -DCMAKE_CXX_FLAGS=-fsanitize=address"
-   fi
-
-   cmake -DCMAKE_BUILD_TYPE=${cmake_build_type} \
-      ${clang_asan_flags} \
-      -DTLSUV_TLSLIB=openssl \
-      -DVCPKG_INSTALL_OPTIONS="--overlay-ports=./deps/ziti-tunnel-sdk-c/vcpkg-overlays/protobuf-c-runtime-only" \
-      -DEXCLUDE_PROGRAMS=ON \
-      -DZITI_TUNNEL_BUILD_TESTS=OFF \
-      -DCMAKE_TOOLCHAIN_FILE="${toolchain}" \
-      -DCMAKE_INSTALL_PREFIX=./deps/ziti-tunnel-sdk-c/${name}/cmake_installed \
-      -S ./deps/ziti-tunnel-sdk-c -B ./deps/ziti-tunnel-sdk-c/${name}
-
+   "${PROJECT_ROOT}/build_tsdk.sh" "$1" "$2"
    if [ $? -ne 0 ] ; then
-      echo "Unable to cmake ${name}"
       exit 1
    fi
-
-   cmake --build ./deps/ziti-tunnel-sdk-c/${name}
-   if [ $? -ne 0 ] ; then
-      echo "Unable to cmake build ${name}"
-      exit 1
-   fi
-
-   # installing would let us clean up the lib/include paths in the xcode project
-   # in theory, but at the moment the install targets in the cmake files are not
-   # quite accurate.
-   #cmake --install ./deps/ziti-tunnel-sdk-c/${name}
-   #if [ $? -ne 0 ] ; then
-   #   echo "Unable to cmake install ${name}"
-   #   exit 1
-   #fi
 }
 
 if ! command -v xcpretty > /dev/null; then
@@ -102,23 +62,22 @@ if [ $? -ne 0 ] ; then
    exit 1
 fi
 
-toolchain_dir="../../toolchains"
 if [ "${FOR}" = "All" ] || [ "${FOR}" = "iOS" ] ; then
-   build_tsdk 'build-iphoneos-arm64' "${toolchain_dir}/iOS-arm64.cmake"
+   build_tsdk 'build-iphoneos-arm64' 'iOS-arm64'
 fi
 
 if [ "${SIMS}" = "Yes" ] && [ "${FOR}" = "All" ] || [ "${FOR}" = "iOS" ] ; then
-   build_tsdk 'build-iphonesimulator-x86_64' "${toolchain_dir}/iOS-Simulator-x86_64.cmake"
-   build_tsdk 'build-iphonesimulator-arm64' "${toolchain_dir}/iOS-Simulator-arm64.cmake"
+   build_tsdk 'build-iphonesimulator-x86_64' 'iOS-Simulator-x86_64'
+   build_tsdk 'build-iphonesimulator-arm64' 'iOS-Simulator-arm64'
 fi
 
 if [ "${FOR}" = "All" ] || [ "${FOR}" = "macOS" ] ; then
   if [ "${ONLY_ACTIVE_ARCH}" = "YES" ]; then
-     active_arch=$(arch)
-     build_tsdk "build-macosx-${active_arch}" "${toolchain_dir}/macOS-${active_arch}.cmake"
+     active_arch=$(uname -m)
+     build_tsdk "build-macosx-${active_arch}" "macOS-${active_arch}"
   else
-    build_tsdk 'build-macosx-arm64' "${toolchain_dir}/macOS-arm64.cmake"
-    build_tsdk 'build-macosx-x86_64' "${toolchain_dir}/macOS-x86_64.cmake"
+    build_tsdk 'build-macosx-arm64' 'macOS-arm64'
+    build_tsdk 'build-macosx-x86_64' 'macOS-x86_64'
   fi
 fi
 
@@ -132,7 +91,7 @@ fi
 
 if [ "${FOR}" = "All" ] || [ "${FOR}" = "macOS" ] ; then
    if [ "${ONLY_ACTIVE_ARCH}" = "YES" ]; then
-     active_arch=$(arch)
+     active_arch=$(uname -m)
      build_cziti 'CZiti-macOS' 'macosx' "-arch ${active_arch} ONLY_ACTIVE_ARCH=YES"
   else
      build_cziti 'CZiti-macOS' 'macosx' '-arch x86_64 -arch arm64 ONLY_ACTIVE_ARCH=NO'
