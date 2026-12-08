@@ -12,6 +12,7 @@
 #   CONFIGURATION   Debug for a Debug build; anything else builds RelWithDebInfo (default)
 #   ASAN_ENABLED    if set, macOS builds use the address sanitizer
 #   TSDK_LOG        if set, output is also written to this file
+#   CMAKE_BUILD_PARALLEL_LEVEL  number of parallel compile jobs (default: number of CPUs)
 #
 
 set -euo pipefail
@@ -36,13 +37,17 @@ fi
 cmake_build_type=RelWithDebInfo
 if [ "${CONFIGURATION:-}" = "Debug" ]; then cmake_build_type=Debug; fi
 
+# compile in parallel, one job per CPU, unless the caller chose a level
+: "${CMAKE_BUILD_PARALLEL_LEVEL:=$(sysctl -n hw.ncpu 2>/dev/null || echo 4)}"
+export CMAKE_BUILD_PARALLEL_LEVEL
+
 asan_flags=()
 if [ -n "${ASAN_ENABLED:-}" ] && [[ "${name}" == *macosx* ]]; then
    asan_flags=(-DCMAKE_C_FLAGS=-fsanitize=address -DCMAKE_CXX_FLAGS=-fsanitize=address)
 fi
 
 build() {
-   echo "Building TSDK for ${name}; toolchain:${toolchain}"
+   echo "Building TSDK for ${name}; toolchain:${toolchain}; parallel jobs:${CMAKE_BUILD_PARALLEL_LEVEL}"
    rm -rf "${build_dir}"
 
    cmake -DCMAKE_BUILD_TYPE="${cmake_build_type}" \
