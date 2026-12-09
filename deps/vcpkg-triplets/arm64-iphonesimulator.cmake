@@ -5,3 +5,5 @@ include($ENV{VCPKG_ROOT}/triplets/community/arm64-ios.cmake)
 # on the host and fail (exit code 77).
 set(VCPKG_MAKE_BUILD_TRIPLET "--host=arm-apple-darwin")
 set(VCPKG_OSX_SYSROOT iphonesimulator)
+# minimum iOS version, the same as CZiti's IPHONEOS_DEPLOYMENT_TARGET
+set(VCPKG_OSX_DEPLOYMENT_TARGET 15.0)

@@ -19,67 +19,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build-tsdk:
-    runs-on: macos-15
-
-    strategy:
-      matrix:
-        spec:
-        - { name: 'build-iphoneos-arm64', toolchain: 'iOS-arm64' }
-        - { name: 'build-iphonesimulator-x86_64', toolchain: 'iOS-Simulator-x86_64' }
-        - { name: 'build-iphonesimulator-arm64', toolchain: 'iOS-Simulator-arm64' }
-        - { name: 'build-macosx-arm64', toolchain: 'macOS-arm64' }
-        - { name: 'build-macosx-x86_64', toolchain: 'macOS-x86_64' }
-
-    steps:
-    - name: Checkout Project
-      uses: actions/checkout@v7
-      with:
-        submodules: true
-
-    - uses: maxim-lobanov/setup-xcode@v1
-      with:
-        xcode-version: '26.2'
-
-    - name: macOS tools
-      if: runner.os == 'macOS'
-      shell: bash
-      run: brew install autoconf autoconf-archive automake libtool pkg-config
-
-    - uses: lukka/run-vcpkg@v11
-      with:
-        vcpkgJsonGlob: './deps/ziti-tunnel-sdk-c/vcpkg.json'
-
-    - name: get vcpkg cache key
-      id: get_vcpkg_cache_key
-      shell: bash
-      env:
-        KEY_PREFIX: vcpkg_cache-${{ matrix.spec.toolchain }}
-      run: |
-        common_key="${KEY_PREFIX}-vcpkg_json_md5=$(md5sum ./deps/ziti-tunnel-sdk-c/vcpkg.json | awk '{ print $1 }')"
-        echo "key=${common_key}-ImageVersion=${ImageVersion}" | tee -a $GITHUB_OUTPUT      
-
-    - uses: actions/cache@v6
-      with:
-        key: ${{ steps.get_vcpkg_cache_key.outputs.key }}
-        path: ./deps/ziti-tunnel-sdk-c/${{ matrix.spec.toolchain }}/vcpkg_cache
-
-    - name: ${{ matrix.spec.name }}
-      env:
-        TOOLCHAIN: ${{ matrix.spec.toolchain && format('../../toolchains/{0}.cmake', matrix.spec.toolchain) || '' }}
-        VCPKG_BINARY_SOURCES: "clear;files,/Users/runner/work/ziti-sdk-swift/ziti-sdk-swift/deps/ziti-tunnel-sdk-c/${{ matrix.spec.toolchain }}/vcpkg_cache,readwrite"
-      run: |
-        (cd deps/ziti-tunnel-sdk-c && git fetch --tags)
-        cmake -DCMAKE_BUILD_TYPE=RelWithDebInfo -DTLSUV_TLSLIB=openssl -DEXCLUDE_PROGRAMS=ON -DVCPKG_INSTALL_OPTIONS="--overlay-ports=./deps/ziti-tunnel-sdk-c/vcpkg-overlays/protobuf-c-runtime-only" -DZITI_TUNNEL_BUILD_TESTS=OFF -DCMAKE_TOOLCHAIN_FILE="${TOOLCHAIN}" -S ./deps/ziti-tunnel-sdk-c -B ./deps/ziti-tunnel-sdk-c/${{ matrix.spec.name }}
-        cmake --build ./deps/ziti-tunnel-sdk-c/${{ matrix.spec.name }}
-        tar -cvzf ${{ matrix.spec.name }}.tgz -C ./deps/ziti-tunnel-sdk-c ${{ matrix.spec.name }}
-
-    - name: Upload Build
-      uses: actions/upload-artifact@v7
-      with:
-        name: ${{ matrix.spec.name }}
-        path: ${{ matrix.spec.name }}.tgz
-
   # Runs before the build so the build can report the version the release will have
   # (the release isn't tagged until it is published). Pushes to main/alpha only.
   draft-release:
@@ -98,14 +37,22 @@ jobs:
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+  # Builds the tunnel SDK for every platform and then CZiti in one job, so a run needs only
+  # one macOS runner. macOS runners are shared across the org and often queue for a long
+  # time; each tsdk build is only ~1 minute, so separate jobs cost far more in waiting than
+  # they save in parallelism. (Job name is a required status check on main.)
+  # Intel: GitHub's macOS arm64 runners have been short of capacity for weeks, and jobs
+  # are dropped after waiting; the Intel pool has had runners available.
   build-cziti:
-    runs-on: macos-15
-    needs: [ build-tsdk, draft-release ]
+    runs-on: macos-26-intel
+    needs: [ draft-release ]
     # draft-release is skipped for pull requests, which must not skip this job
-    if: ${{ !cancelled() && needs.build-tsdk.result == 'success' && needs.draft-release.result != 'failure' }}
+    if: ${{ !cancelled() && needs.draft-release.result != 'failure' }}
     env:
       # empty for pull requests: etc/gen_swift_sdk_version.sh then uses `git describe`
       ZITI_SWIFT_SDK_VERSION: ${{ needs.draft-release.outputs.tag_name }}
+      # build_tsdk.sh: per-build log files for the tsdk-build-logs artifact
+      TSDK_LOG_DIR: tsdk-logs
 
     steps:
     - name: Checkout Project
@@ -118,16 +65,107 @@ jobs:
       with:
         xcode-version: '26.2'
 
-    - name: Download Artifacts
-      uses: actions/download-artifact@v7
+    - name: macOS tools
+      run: brew install autoconf autoconf-archive automake libtool pkg-config
 
-    - name: Extract TSDK Builds
+    - uses: lukka/run-vcpkg@v11
+      with:
+        vcpkgJsonGlob: './deps/ziti-tunnel-sdk-c/vcpkg.json'
+
+    # vcpkg reuses a cached package only if its ABI hash matches, and that hash covers more
+    # than vcpkg.json: triplets, toolchain files, overlay ports, the compiler (runner image),
+    # and the vcpkg baseline (in vcpkg.json). Put all of those in the key so a key hit means
+    # the cached packages should be usable.
+    - name: get vcpkg cache key
+      id: vcpkg_cache_key
+      shell: bash
+      env:
+        INPUTS_HASH: ${{ hashFiles('deps/ziti-tunnel-sdk-c/vcpkg.json', 'deps/ziti-tunnel-sdk-c/vcpkg-overlays/**', 'deps/vcpkg-overlays/**', 'deps/vcpkg-triplets/**', 'deps/toolchains/**') }}
       run: |
-        ARTIFACT="build-iphoneos-arm64"; tar -xzvf ${ARTIFACT}/${ARTIFACT}.tgz -C ./deps/ziti-tunnel-sdk-c
-        ARTIFACT="build-iphonesimulator-x86_64"; tar -xzvf ${ARTIFACT}/${ARTIFACT}.tgz -C ./deps/ziti-tunnel-sdk-c
-        ARTIFACT="build-iphonesimulator-arm64"; tar -xzvf ${ARTIFACT}/${ARTIFACT}.tgz -C ./deps/ziti-tunnel-sdk-c
-        ARTIFACT="build-macosx-x86_64"; tar -xzvf ${ARTIFACT}/${ARTIFACT}.tgz -C ./deps/ziti-tunnel-sdk-c
-        ARTIFACT="build-macosx-arm64"; tar -xzvf ${ARTIFACT}/${ARTIFACT}.tgz -C ./deps/ziti-tunnel-sdk-c
+        echo "inputs=vcpkg_cache-ImageVersion=${ImageVersion}-${INPUTS_HASH}-" | tee -a $GITHUB_OUTPUT
+
+    # Cache entries can't be overwritten, so each save gets a unique key (run id) and restore
+    # takes the newest entry with matching inputs. There is deliberately no fallback to an
+    # entry with other inputs: vcpkg never removes archives, so the packages it no longer
+    # uses would be carried into every later entry. Changed inputs rebuild all packages once.
+    # One binary cache directory per toolchain, restored and saved together.
+    - name: restore vcpkg cache
+      uses: actions/cache/restore@v6
+      with:
+        key: ${{ steps.vcpkg_cache_key.outputs.inputs }}${{ github.run_id }}
+        restore-keys: |
+          ${{ steps.vcpkg_cache_key.outputs.inputs }}
+        path: |
+          ./deps/ziti-tunnel-sdk-c/iOS-arm64/vcpkg_cache
+          ./deps/ziti-tunnel-sdk-c/iOS-Simulator-x86_64/vcpkg_cache
+          ./deps/ziti-tunnel-sdk-c/iOS-Simulator-arm64/vcpkg_cache
+          ./deps/ziti-tunnel-sdk-c/macOS-arm64/vcpkg_cache
+          ./deps/ziti-tunnel-sdk-c/macOS-x86_64/vcpkg_cache
+
+    - name: Prepare TSDK builds
+      shell: bash
+      run: |
+        set -euo pipefail
+        (cd deps/ziti-tunnel-sdk-c && git fetch --tags)
+        count=$({ find deps/ziti-tunnel-sdk-c/*/vcpkg_cache -type f -name '*.zip' 2>/dev/null || true; } | wc -l | tr -d ' ')
+        echo "vcpkg binary cache archives restored: ${count}"
+        echo "VCPKG_ARCHIVES_BEFORE=${count}" >> $GITHUB_ENV
+
+    # One step per platform so each build's log can be watched live and read on its own.
+    # build_tsdk.sh is shared with build_all.sh. On GitHub Actions it uses one vcpkg binary
+    # cache per toolchain (overriding the VCPKG_BINARY_SOURCES that run-vcpkg sets), the
+    # directories restored and saved above. TSDK_LOG_DIR (job env) adds a log file per build.
+    - name: Build TSDK iphoneos-arm64
+      run: ./build_tsdk.sh build-iphoneos-arm64 iOS-arm64
+
+    - name: Build TSDK iphonesimulator-x86_64
+      run: ./build_tsdk.sh build-iphonesimulator-x86_64 iOS-Simulator-x86_64
+
+    - name: Build TSDK iphonesimulator-arm64
+      run: ./build_tsdk.sh build-iphonesimulator-arm64 iOS-Simulator-arm64
+
+    - name: Build TSDK macosx-arm64
+      run: ./build_tsdk.sh build-macosx-arm64 macOS-arm64
+
+    - name: Build TSDK macosx-x86_64
+      run: ./build_tsdk.sh build-macosx-x86_64 macOS-x86_64
+
+    # Uploaded even when a build fails. vcpkg's per-port build logs are what's needed when a
+    # dependency fails to build (their names include the triplet).
+    - name: Upload TSDK build logs
+      if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@v7
+      with:
+        name: tsdk-build-logs
+        if-no-files-found: ignore
+        path: |
+          tsdk-logs/*.log
+          vcpkg/buildtrees/**/*.log
+          deps/ziti-tunnel-sdk-c/build-*/CMakeFiles/CMakeConfigureLog.yaml
+
+    - name: Check vcpkg cache
+      id: vcpkg_cache_check
+      shell: bash
+      run: |
+        count=$({ find deps/ziti-tunnel-sdk-c/*/vcpkg_cache -type f -name '*.zip' 2>/dev/null || true; } | wc -l | tr -d ' ')
+        echo "vcpkg binary cache archives: ${VCPKG_ARCHIVES_BEFORE} restored, ${count} after build"
+        if [ "${count}" != "${VCPKG_ARCHIVES_BEFORE}" ]; then
+          echo "changed=true" >> $GITHUB_OUTPUT
+        fi
+
+    # Save as soon as the tsdk builds succeed, and only if vcpkg built something new, so
+    # packages rebuilt after a partial cache hit are kept even if a later step fails.
+    - name: save vcpkg cache
+      if: steps.vcpkg_cache_check.outputs.changed == 'true'
+      uses: actions/cache/save@v6
+      with:
+        key: ${{ steps.vcpkg_cache_key.outputs.inputs }}${{ github.run_id }}
+        path: |
+          ./deps/ziti-tunnel-sdk-c/iOS-arm64/vcpkg_cache
+          ./deps/ziti-tunnel-sdk-c/iOS-Simulator-x86_64/vcpkg_cache
+          ./deps/ziti-tunnel-sdk-c/iOS-Simulator-arm64/vcpkg_cache
+          ./deps/ziti-tunnel-sdk-c/macOS-arm64/vcpkg_cache
+          ./deps/ziti-tunnel-sdk-c/macOS-x86_64/vcpkg_cache
 
     - name: Build CZiti
       run: |
@@ -176,8 +214,10 @@ jobs:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       run: |
         set -euo pipefail
+        # release archives are named darwin-amd64 / darwin-arm64
+        arch=$(uname -m); [ "${arch}" = "x86_64" ] && arch=amd64
         gh release download --repo openziti/ziti \
-          --pattern '*darwin-arm64*.tar.gz' \
+          --pattern "*darwin-${arch}*.tar.gz" \
           --output /tmp/ziti.tgz
         sudo tar -xzf /tmp/ziti.tgz -C /usr/local/bin ziti
         ziti version
