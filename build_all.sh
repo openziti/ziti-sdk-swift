@@ -66,7 +66,7 @@ if [ "${FOR}" = "All" ] || [ "${FOR}" = "iOS" ] ; then
    build_tsdk 'build-iphoneos-arm64' 'iOS-arm64'
 fi
 
-if [ "${SIMS}" = "Yes" ] && [ "${FOR}" = "All" ] || [ "${FOR}" = "iOS" ] ; then
+if [ "${SIMS}" = "Yes" ] && { [ "${FOR}" = "All" ] || [ "${FOR}" = "iOS" ]; } ; then
    build_tsdk 'build-iphonesimulator-x86_64' 'iOS-Simulator-x86_64'
    build_tsdk 'build-iphonesimulator-arm64' 'iOS-Simulator-arm64'
 fi
@@ -85,7 +85,7 @@ if [ "${FOR}" = "All" ] || [ "${FOR}" = "iOS" ] ; then
    build_cziti 'CZiti-iOS' 'iphoneos' '-arch arm64'
 fi
 
-if [ "${SIMS}" = "Yes" ] && [ "${FOR}" = "All" ] || [ "${FOR}" = "iOS" ] ; then
+if [ "${SIMS}" = "Yes" ] && { [ "${FOR}" = "All" ] || [ "${FOR}" = "iOS" ]; } ; then
    build_cziti 'CZiti-iOS' 'iphonesimulator' '-arch x86_64 -arch arm64 ONLY_ACTIVE_ARCH=NO'
 fi
 

@@ -11,8 +11,11 @@
 # Environment:
 #   CONFIGURATION   Debug for a Debug build; anything else builds RelWithDebInfo (default)
 #   ASAN_ENABLED    if set, macOS builds use the address sanitizer
-#   TSDK_LOG        if set, output is also written to this file
+#   TSDK_LOG_DIR    if set, output is also written to <TSDK_LOG_DIR>/<build-dir-name>.log
 #   CMAKE_BUILD_PARALLEL_LEVEL  number of parallel compile jobs (default: number of CPUs)
+#
+# On GitHub Actions (GITHUB_ACTIONS=true), vcpkg uses deps/ziti-tunnel-sdk-c/<toolchain>/vcpkg_cache
+# as its only binary cache, read and write: CI.yml caches one directory per toolchain.
 #
 
 set -euo pipefail
@@ -40,6 +43,12 @@ if [ "${CONFIGURATION:-}" = "Debug" ]; then cmake_build_type=Debug; fi
 # compile in parallel, one job per CPU, unless the caller chose a level
 : "${CMAKE_BUILD_PARALLEL_LEVEL:=$(sysctl -n hw.ncpu 2>/dev/null || echo 4)}"
 export CMAKE_BUILD_PARALLEL_LEVEL
+
+if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
+   vcpkg_cache="${tsdk}/${toolchain}/vcpkg_cache"
+   mkdir -p "${vcpkg_cache}"
+   export VCPKG_BINARY_SOURCES="clear;files,${vcpkg_cache},readwrite"
+fi
 
 asan_flags=()
 if [ -n "${ASAN_ENABLED:-}" ] && [[ "${name}" == *macosx* ]]; then
@@ -70,9 +79,9 @@ build() {
    #cmake --install "${build_dir}"
 }
 
-if [ -n "${TSDK_LOG:-}" ]; then
-   mkdir -p "$(dirname "${TSDK_LOG}")"
-   build 2>&1 | tee "${TSDK_LOG}"
+if [ -n "${TSDK_LOG_DIR:-}" ]; then
+   mkdir -p "${TSDK_LOG_DIR}"
+   build 2>&1 | tee "${TSDK_LOG_DIR}/${name}.log"
 else
    build
 fi

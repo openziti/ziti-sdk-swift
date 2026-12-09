@@ -49,6 +49,8 @@ jobs:
     env:
       # empty for pull requests: etc/gen_swift_sdk_version.sh then uses `git describe`
       ZITI_SWIFT_SDK_VERSION: ${{ needs.draft-release.outputs.tag_name }}
+      # build_tsdk.sh: per-build log files for the tsdk-build-logs artifact
+      TSDK_LOG_DIR: tsdk-logs
 
     steps:
     - name: Checkout Project
@@ -78,12 +80,12 @@ jobs:
       env:
         INPUTS_HASH: ${{ hashFiles('deps/ziti-tunnel-sdk-c/vcpkg.json', 'deps/ziti-tunnel-sdk-c/vcpkg-overlays/**', 'deps/vcpkg-overlays/**', 'deps/vcpkg-triplets/**', 'deps/toolchains/**') }}
       run: |
-        prefix="vcpkg_cache-ImageVersion=${ImageVersion}-"
-        echo "prefix=${prefix}" | tee -a $GITHUB_OUTPUT
-        echo "inputs=${prefix}${INPUTS_HASH}-" | tee -a $GITHUB_OUTPUT
+        echo "inputs=vcpkg_cache-ImageVersion=${ImageVersion}-${INPUTS_HASH}-" | tee -a $GITHUB_OUTPUT
 
     # Cache entries can't be overwritten, so each save gets a unique key (run id) and restore
-    # takes the newest entry with matching inputs, falling back to the newest for this image.
+    # takes the newest entry with matching inputs. There is deliberately no fallback to an
+    # entry with other inputs: vcpkg never removes archives, so the packages it no longer
+    # uses would be carried into every later entry. Changed inputs rebuild all packages once.
     # One binary cache directory per toolchain, restored and saved together.
     - name: restore vcpkg cache
       uses: actions/cache/restore@v6
@@ -91,7 +93,6 @@ jobs:
         key: ${{ steps.vcpkg_cache_key.outputs.inputs }}${{ github.run_id }}
         restore-keys: |
           ${{ steps.vcpkg_cache_key.outputs.inputs }}
-          ${{ steps.vcpkg_cache_key.outputs.prefix }}
         path: |
           ./deps/ziti-tunnel-sdk-c/iOS-arm64/vcpkg_cache
           ./deps/ziti-tunnel-sdk-c/iOS-Simulator-x86_64/vcpkg_cache
@@ -104,46 +105,28 @@ jobs:
       run: |
         set -euo pipefail
         (cd deps/ziti-tunnel-sdk-c && git fetch --tags)
-        for t in iOS-arm64 iOS-Simulator-x86_64 iOS-Simulator-arm64 macOS-arm64 macOS-x86_64; do
-          mkdir -p "deps/ziti-tunnel-sdk-c/${t}/vcpkg_cache"
-        done
-        count=$({ find deps/ziti-tunnel-sdk-c/*/vcpkg_cache -type f 2>/dev/null || true; } | wc -l | tr -d ' ')
+        count=$({ find deps/ziti-tunnel-sdk-c/*/vcpkg_cache -type f -name '*.zip' 2>/dev/null || true; } | wc -l | tr -d ' ')
         echo "vcpkg binary cache archives restored: ${count}"
         echo "VCPKG_ARCHIVES_BEFORE=${count}" >> $GITHUB_ENV
 
     # One step per platform so each build's log can be watched live and read on its own.
-    # Each build also writes tsdk-logs/<build>.log, uploaded below. build_tsdk.sh is shared
-    # with build_all.sh; only the vcpkg binary cache and the log file are CI-specific.
-    # (VCPKG_BINARY_SOURCES is set inline because run-vcpkg also sets it, via GITHUB_ENV.)
+    # build_tsdk.sh is shared with build_all.sh. On GitHub Actions it uses one vcpkg binary
+    # cache per toolchain (overriding the VCPKG_BINARY_SOURCES that run-vcpkg sets), the
+    # directories restored and saved above. TSDK_LOG_DIR (job env) adds a log file per build.
     - name: Build TSDK iphoneos-arm64
-      run: |
-        VCPKG_BINARY_SOURCES="clear;files,${GITHUB_WORKSPACE}/deps/ziti-tunnel-sdk-c/iOS-arm64/vcpkg_cache,readwrite" \
-        TSDK_LOG=tsdk-logs/build-iphoneos-arm64.log \
-          ./build_tsdk.sh build-iphoneos-arm64 iOS-arm64
+      run: ./build_tsdk.sh build-iphoneos-arm64 iOS-arm64
 
     - name: Build TSDK iphonesimulator-x86_64
-      run: |
-        VCPKG_BINARY_SOURCES="clear;files,${GITHUB_WORKSPACE}/deps/ziti-tunnel-sdk-c/iOS-Simulator-x86_64/vcpkg_cache,readwrite" \
-        TSDK_LOG=tsdk-logs/build-iphonesimulator-x86_64.log \
-          ./build_tsdk.sh build-iphonesimulator-x86_64 iOS-Simulator-x86_64
+      run: ./build_tsdk.sh build-iphonesimulator-x86_64 iOS-Simulator-x86_64
 
     - name: Build TSDK iphonesimulator-arm64
-      run: |
-        VCPKG_BINARY_SOURCES="clear;files,${GITHUB_WORKSPACE}/deps/ziti-tunnel-sdk-c/iOS-Simulator-arm64/vcpkg_cache,readwrite" \
-        TSDK_LOG=tsdk-logs/build-iphonesimulator-arm64.log \
-          ./build_tsdk.sh build-iphonesimulator-arm64 iOS-Simulator-arm64
+      run: ./build_tsdk.sh build-iphonesimulator-arm64 iOS-Simulator-arm64
 
     - name: Build TSDK macosx-arm64
-      run: |
-        VCPKG_BINARY_SOURCES="clear;files,${GITHUB_WORKSPACE}/deps/ziti-tunnel-sdk-c/macOS-arm64/vcpkg_cache,readwrite" \
-        TSDK_LOG=tsdk-logs/build-macosx-arm64.log \
-          ./build_tsdk.sh build-macosx-arm64 macOS-arm64
+      run: ./build_tsdk.sh build-macosx-arm64 macOS-arm64
 
     - name: Build TSDK macosx-x86_64
-      run: |
-        VCPKG_BINARY_SOURCES="clear;files,${GITHUB_WORKSPACE}/deps/ziti-tunnel-sdk-c/macOS-x86_64/vcpkg_cache,readwrite" \
-        TSDK_LOG=tsdk-logs/build-macosx-x86_64.log \
-          ./build_tsdk.sh build-macosx-x86_64 macOS-x86_64
+      run: ./build_tsdk.sh build-macosx-x86_64 macOS-x86_64
 
     # Uploaded even when a build fails. vcpkg's per-port build logs are what's needed when a
     # dependency fails to build (their names include the triplet).
@@ -162,7 +145,7 @@ jobs:
       id: vcpkg_cache_check
       shell: bash
       run: |
-        count=$({ find deps/ziti-tunnel-sdk-c/*/vcpkg_cache -type f 2>/dev/null || true; } | wc -l | tr -d ' ')
+        count=$({ find deps/ziti-tunnel-sdk-c/*/vcpkg_cache -type f -name '*.zip' 2>/dev/null || true; } | wc -l | tr -d ' ')
         echo "vcpkg binary cache archives: ${VCPKG_ARCHIVES_BEFORE} restored, ${count} after build"
         if [ "${count}" != "${VCPKG_ARCHIVES_BEFORE}" ]; then
           echo "changed=true" >> $GITHUB_OUTPUT
