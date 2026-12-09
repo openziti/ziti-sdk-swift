@@ -41,8 +41,10 @@ jobs:
   # one macOS runner. macOS runners are shared across the org and often queue for a long
   # time; each tsdk build is only ~1 minute, so separate jobs cost far more in waiting than
   # they save in parallelism. (Job name is a required status check on main.)
+  # Intel: GitHub's macOS arm64 runners have been short of capacity for weeks, and jobs
+  # are dropped after waiting; the Intel pool has had runners available.
   build-cziti:
-    runs-on: macos-26
+    runs-on: macos-26-intel
     needs: [ draft-release ]
     # draft-release is skipped for pull requests, which must not skip this job
     if: ${{ !cancelled() && needs.draft-release.result != 'failure' }}
@@ -212,8 +214,10 @@ jobs:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       run: |
         set -euo pipefail
+        # release archives are named darwin-amd64 / darwin-arm64
+        arch=$(uname -m); [ "${arch}" = "x86_64" ] && arch=amd64
         gh release download --repo openziti/ziti \
-          --pattern '*darwin-arm64*.tar.gz' \
+          --pattern "*darwin-${arch}*.tar.gz" \
           --output /tmp/ziti.tgz
         sudo tar -xzf /tmp/ziti.tgz -C /usr/local/bin ziti
         ziti version
