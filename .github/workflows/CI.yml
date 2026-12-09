@@ -42,7 +42,7 @@ jobs:
   # time; each tsdk build is only ~1 minute, so separate jobs cost far more in waiting than
   # they save in parallelism. (Job name is a required status check on main.)
   build-cziti:
-    runs-on: macos-15
+    runs-on: macos-26
     needs: [ draft-release ]
     # draft-release is skipped for pull requests, which must not skip this job
     if: ${{ !cancelled() && needs.draft-release.result != 'failure' }}
