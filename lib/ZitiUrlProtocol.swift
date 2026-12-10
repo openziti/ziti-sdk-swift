@@ -33,6 +33,9 @@ import CZitiPrivate
     
     var req:UnsafeMutablePointer<tlsuv_http_req_t>? = nil
     var resp:HTTPURLResponse?
+    var bodyError:Error? // why the request body could not be sent, reported in place of the cancel error
+    weak var bodyStreamer:BodyStreamer? // sending the body stream, while it is
+    var clientStopped = false // stopLoading() was called on this request, so the client gets no more notifications
     
     var clientThread:Thread? // Thread that calls start/stopLoading, handles client notifications
     var modes:[String] = []
@@ -257,6 +260,13 @@ import CZitiPrivate
             
             self.started = true
             let urlStr = self.getUrlString()
+
+            if let err = ZitiIntercept.unsupportedBodyError(self.request) {
+                self.log.error("unable to start request for \(urlStr): \(err.localizedDescription)")
+                self.notifyDidFailWithError(err)
+                self.finished = true
+                return
+            }
             
             ZitiUrlProtocol.interceptsLock.lock()
             if let intercept = ZitiUrlProtocol.intercepts[urlStr] {
@@ -295,6 +305,13 @@ import CZitiPrivate
             //
             // So, we'll synchronize releasing the ZitiUrlProtocol only after stopLoading() *and*
             // on_http_body() indicates we won't get any more um_http callback.
+            self.clientStopped = true
+
+            // a body still being sent would otherwise be read and uploaded in full after the client gave up
+            if let streamer = self.bodyStreamer, !self.finished {
+                streamer.cancel()
+            }
+
             ZitiUrlProtocol.reqs.forEach { zup in
                 if zup.started { zup.stopped = true }
             }
@@ -352,7 +369,7 @@ import CZitiPrivate
         guard code > 0 else {
             let str = String(cString: ziti_errorstr(Int32(code)))
             log.error("\(code) \(str)")
-            let err = ZitiError(str, errorCode: code)
+            let err = mySelf.bodyError ?? ZitiError(str, errorCode: code)
             mySelf.notifyDidFailWithError(err)
 
             // request is freed after an error response, so no more callbacks. see also stopLoading()
@@ -365,12 +382,9 @@ import CZitiPrivate
         var wasRedirected = false
         if code >= 300 && code <= 308 && code != 304 && code != 305 {
             if let location = hdrMap["Location"] {
-                if let url = URL(string: location, relativeTo: mySelf.request.url) {
-                    var newRequest = URLRequest(url: url)
-                    newRequest.httpMethod = (code == 303 ? "GET" : mySelf.request.httpMethod)
-                    newRequest.allHTTPHeaderFields = mySelf.request.allHTTPHeaderFields
-                    newRequest.httpBody = mySelf.request.httpBody
-                    
+                if let url = URL(string: location, relativeTo: mySelf.request.url),
+                   let newRequest = redirectRequest(mySelf.request, url, code) {
+
                     if var origResp = HTTPURLResponse(
                         url: url,
                         statusCode: Int(resp.pointee.code),
@@ -397,6 +411,30 @@ import CZitiPrivate
         }
     }
     
+    /// The request to follow a redirect with, or nil if it can't be followed.
+    ///
+    /// A 303 becomes a GET (a HEAD stays a HEAD) without the original body or the headers that describe it.
+    /// Other redirects repeat the request with its body. A body stream was consumed sending the original
+    /// request and can't be sent again, so those aren't followed: the client gets the redirect response.
+    static func redirectRequest(_ request:URLRequest, _ url:URL, _ code:Int) -> URLRequest? {
+        if code != 303 && request.httpBody == nil && request.httpBodyStream != nil {
+            log.info("not following \(code) redirect to \(url), the request body stream can't be sent again")
+            return nil
+        }
+        var newRequest = URLRequest(url: url)
+        newRequest.allHTTPHeaderFields = request.allHTTPHeaderFields
+        if code == 303 {
+            newRequest.httpMethod = request.httpMethod == "HEAD" ? "HEAD" : "GET"
+            ["Content-Length", "Content-Type", "Transfer-Encoding"].forEach {
+                newRequest.setValue(nil, forHTTPHeaderField: $0)
+            }
+        } else {
+            newRequest.httpMethod = request.httpMethod
+            newRequest.httpBody = request.httpBody
+        }
+        return newRequest
+    }
+
     static private let on_http_body:tlsuv_http_body_cb = { req, body, len in
         guard let req = req, let mySelf = zitiUnretained(ZitiUrlProtocol.self ,req.pointee.data) else {
             log.wtf("unable to decode context")
@@ -408,7 +446,7 @@ import CZitiPrivate
             mySelf.finished = true
         } else if len < 0 {
             let str = String(cString: ziti_errorstr(Int32(len)))
-            let err = ZitiError(str, errorCode: len)
+            let err = mySelf.bodyError ?? ZitiError(str, errorCode: len)
             mySelf.notifyDidFailWithError(err)
             mySelf.finished = true // no more callbacks after an error
         } else {
@@ -463,6 +501,8 @@ import CZitiPrivate
     }
     
     private func performOnClientThread(_ aSelector:Selector, _ arg:Any?) {
+        // after stopLoading() the client must not be called. e.g. a cancelled upload fails here once it's cancelled
+        guard !clientStopped else { return }
         perform(aSelector, on: clientThread!, with:arg, waitUntilDone:false, modes:modes)
     }
 
